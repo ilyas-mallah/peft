@@ -113,6 +113,18 @@ def _get_layer_kv_target_shape(base_config, layer_idx: int) -> tuple[int, int] |
 # initialized in DistilBERT-style sequence classification heads and thus has to be trained and saved alongside
 # `classifier`.
 CLASSIFIER_MODULE_NAMES = ("classifier", "score", "pre_classifier")
+# Randomly initialized parts of other sequence classification heads, e.g. of DeBERTa, BART and XLNet.
+ADDITIONAL_SEQ_CLS_MODULE_NAMES = ("pooler", "classification_head", "sequence_summary", "logits_proj")
+
+
+def _get_seq_cls_module_names(model: torch.nn.Module, peft_config: PeftConfig) -> tuple[str, ...]:
+    """Get the names of the modules to add to `modules_to_save` for sequence classification."""
+    if {"classifier", "score"}.issubset(peft_config.modules_to_save or []):
+        # The config of a saved adapter already lists its heads. Older adapters don't contain the additional ones.
+        return CLASSIFIER_MODULE_NAMES
+    # Only direct children are new, e.g. DeBERTa's `pooler`. BERT's `bert.pooler` is part of the pretrained model.
+    children = {name for name, _ in model.named_children()}
+    return CLASSIFIER_MODULE_NAMES + tuple(name for name in ADDITIONAL_SEQ_CLS_MODULE_NAMES if name in children)
 
 
 def _add_modules_to_save(peft_config: PeftConfig, module_names: Sequence[str]) -> None:
@@ -2095,7 +2107,7 @@ class PeftModelForSequenceClassification(PeftModel):
         self, model: torch.nn.Module, peft_config: PeftConfig, adapter_name: str = "default", **kwargs
     ) -> None:
         if hasattr(peft_config, "modules_to_save"):
-            _add_modules_to_save(peft_config, CLASSIFIER_MODULE_NAMES)
+            _add_modules_to_save(peft_config, _get_seq_cls_module_names(model, peft_config))
 
         # The modification of peft_config must happen before the init call as the `modules_to_save` information
         # will be used to guard the target layer matching against matching `modules_to_save` layers. Only the
@@ -2149,7 +2161,7 @@ class PeftModelForSequenceClassification(PeftModel):
         """
         # ensure that additional adapters also add the classifier layer to modules_to_save
         if hasattr(peft_config, "modules_to_save"):
-            _add_modules_to_save(peft_config, CLASSIFIER_MODULE_NAMES)
+            _add_modules_to_save(peft_config, _get_seq_cls_module_names(self.get_base_model(), peft_config))
 
         return super().add_adapter(
             adapter_name,

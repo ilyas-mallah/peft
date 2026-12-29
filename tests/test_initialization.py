@@ -34,6 +34,8 @@ from torch import nn
 from transformers import (
     AutoModelForCausalLM,
     AutoModelForSeq2SeqLM,
+    DebertaV2Config,
+    DebertaV2ForSequenceClassification,
     DistilBertConfig,
     DistilBertForSequenceClassification,
     LlamaConfig,
@@ -1599,6 +1601,27 @@ class TestLoraInitialization:
 
         wrapped = {name for name, module in model.named_modules() if isinstance(module, ModulesToSaveWrapper)}
         assert wrapped == {"base_model.model.classifier", "base_model.model.pre_classifier"}
+
+    def test_seq_cls_deberta_saves_pooler(self, tmp_path):
+        # DeBERTa's `pooler` is randomly initialized like the classifier, so it has to be saved with the adapter. Adapters
+        # that were saved without it must still load.
+        config = DebertaV2Config(
+            vocab_size=100,
+            hidden_size=32,
+            intermediate_size=64,
+            num_hidden_layers=2,
+            num_attention_heads=2,
+            pooler_hidden_size=32,
+        )
+        model = get_peft_model(DebertaV2ForSequenceClassification(config), LoraConfig(task_type="SEQ_CLS"))
+        model.save_pretrained(tmp_path)
+        assert "base_model.model.pooler.dense.weight" in load_file(tmp_path / "adapter_model.safetensors")
+
+        old_config = LoraConfig(task_type="SEQ_CLS", modules_to_save=["classifier", "score"])
+        model = get_peft_model(DebertaV2ForSequenceClassification(config), old_config)
+        model.save_pretrained(tmp_path / "old")
+        model = PeftModel.from_pretrained(DebertaV2ForSequenceClassification(config), tmp_path / "old")
+        assert not isinstance(model.base_model.model.pooler, ModulesToSaveWrapper)
 
     def test_trainable_token_indices_targets_lora_layer_raises(self):
         # Same test as test_modules_to_save_targets_lora_layer_raises, but using trainable_token_indices
